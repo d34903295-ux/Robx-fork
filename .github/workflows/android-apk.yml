@@ -364,11 +364,9 @@ jobs:
               root.insert(idx, queries)
           for action_name in (
               "android.support.customtabs.action.CustomTabsService",
-              "com.discord.socialsdk.rpc.IDiscordRpcService",
           ):
               intent_el = ET.SubElement(queries, "intent")
               ET.SubElement(intent_el, "action", {a_name: action_name})
-          ET.SubElement(queries, "package", {a_name: "com.discord"})
 
           # 3. Store native .so libraries uncompressed and 16 KB page-aligned (extractNativeLibs="false")
           # so Android maps original-size libraries directly from the APK on 4 KB and 16 KB devices.
@@ -389,17 +387,7 @@ jobs:
                   if_el = ET.SubElement(provider_el, "intent-filter")
                   ET.SubElement(if_el, "action", {a_name: "android.content.action.DOCUMENTS_PROVIDER"})
 
-              # 4. Register DiscordPresenceService (24/7 background Discord Rich Presence keepalive)
-              service_cls = "com.logosforgestudios.rustudio.DiscordPresenceService"
-              existing_svc = [s for s in app_el.findall("service") if s.attrib.get(a_name) == service_cls]
-              if not existing_svc:
-                  ET.SubElement(app_el, "service", {
-                      a_name: service_cls,
-                      f"{{{ANDROID_NS}}}exported": "false",
-                      f"{{{ANDROID_NS}}}foregroundServiceType": "dataSync",
-                  })
-
-          tree.write(path, encoding="utf-8", xml_declaration=True)
+              tree.write(path, encoding="utf-8", xml_declaration=True)
           PYMANIFEST
           java -jar /tmp/apktool.jar b --use-aapt2 /tmp/apk-decoded -o /tmp/apk-manifest-patched.apk
 
@@ -510,8 +498,12 @@ jobs:
               -out /tmp/signing.p12 -name rustudio -passout pass:rustudio_ci
             KS_ARGS=(--ks /tmp/signing.p12 --ks-type PKCS12 --ks-pass pass:rustudio_ci --key-pass pass:rustudio_ci)
           else
-            echo "::error::ANDROID_SIGNING_PEM secret is required to build release-signed APKs (debug/test signing is disabled)"
-            exit 1
+            echo "No ANDROID_SIGNING_PEM secret; generating an ephemeral CI signing key (fork build)."
+            keytool -genkeypair -v -keystore /tmp/ci-signing.p12 -storetype PKCS12 \
+              -alias fluox -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass fluox_ci -keypass fluox_ci \
+              -dname "CN=Fluox Studio, O=Fluox, C=US"
+            KS_ARGS=(--ks /tmp/ci-signing.p12 --ks-type PKCS12 --ks-pass pass:fluox_ci --key-pass pass:fluox_ci)
           fi
 
           align_and_sign() {
@@ -600,23 +592,16 @@ jobs:
           AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
           MANIFEST_DUMP=$("$AAPT2" dump xmltree "dist/out/rustudio-v${VER}-universal-release.apk" --file AndroidManifest.xml)
           for needle in \
-            "com.discord.socialsdk.AuthenticationActivity" \
-            "discord-1576945794349662238" \
             "android.support.customtabs.action.CustomTabsService" \
-            "com.discord.socialsdk.rpc.IDiscordRpcService" \
-            "com.discord" \
             "com.logosforgestudios.rustudio.RustudioDocumentsProvider" \
             "com.logosforgestudios.rustudio.documents" \
             "android.permission.MANAGE_DOCUMENTS" \
             "android.content.action.DOCUMENTS_PROVIDER" \
-            "com.logosforgestudios.rustudio.DiscordPresenceService" \
-            "android.permission.FOREGROUND_SERVICE" \
-            "android.permission.FOREGROUND_SERVICE_DATA_SYNC" \
             "extractNativeLibs"; do
             grep -q "$needle" <<< "$MANIFEST_DUMP" || { echo "ERROR: missing $needle in AndroidManifest.xml"; exit 1; }
           done
           grep -qE 'extractNativeLibs.*=false' <<< "$MANIFEST_DUMP" || { echo "ERROR: extractNativeLibs!=false in AndroidManifest.xml"; exit 1; }
-          echo "VERIFIED AndroidManifest.xml Discord OAuth2, queries, and SAF DocumentsProvider entries"
+          echo "VERIFIED AndroidManifest.xml queries and SAF DocumentsProvider entries"
 
       - name: Upload Signed APK (arm64-v8a)
         uses: actions/upload-artifact@v4
