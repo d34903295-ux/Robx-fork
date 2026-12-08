@@ -648,13 +648,13 @@ fn validate_failure_message(status: u16, text: &str, challenged: bool) -> String
         .unwrap_or_default();
     match status {
         401 => format!(
-            "{SIGNED_OUT} (cookie expired or invalid — paste a fresh .ROBLOSECURITY cookie from your browser; HTTP 401{detail})"
+            "{SIGNED_OUT} (cookie expired or invalid — sign in again with your browser; HTTP 401{detail})"
         ),
         403 if challenged => format!(
-            "{SIGNED_OUT} (Roblox requested extra verification for this session — sign in on roblox.com in your browser and paste a fresh .ROBLOSECURITY cookie; HTTP 403{detail})"
+            "{SIGNED_OUT} (Roblox requested extra verification for this session — sign in on roblox.com in your browser and use browser sign-in again; HTTP 403{detail})"
         ),
         403 => format!(
-            "{SIGNED_OUT} (Roblox blocked the session check (HTTP 403{detail}) — the cookie may be invalid, expired, or bound to another network; paste a fresh .ROBLOSECURITY cookie from this device's browser)"
+            "{SIGNED_OUT} (Roblox blocked the session check (HTTP 403{detail}) — the cookie may be invalid, expired, or bound to another network; use browser sign-in again from this device)"
         ),
         _ => format!(
             "{SIGNED_OUT} (Roblox did not accept the saved session: HTTP {status}{detail})"

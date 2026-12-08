@@ -232,12 +232,13 @@ pub fn token_ok(header: Option<&str>, token: &str) -> bool {
     given.len() == token.len() && given.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// The MCP endpoint's paths: `/`, `/mcp` and `/mcp/<token>`. None for any
-/// other path, else the token the path carries, if it does.
+/// The MCP endpoint's paths: `/` and `/mcp` only. Tokens in URLs are not
+/// accepted in this fork (URLs leak into logs and history); OpenCode sends
+/// the token in the Authorization header.
 fn endpoint(path: &str) -> Option<Option<&str>> {
     match path {
         "/" | "/mcp" => Some(None),
-        _ => path.strip_prefix("/mcp/").filter(|t| !t.is_empty() && !t.contains('/')).map(Some),
+        _ => None,
     }
 }
 
@@ -290,9 +291,9 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
     let Some(url_token) = endpoint(path) else {
         return respond(out, "404 Not Found", &[], b"not found");
     };
-    // The token comes in the header, or as /mcp/<token> for clients that
-    // can't send one (Claude's custom connectors with "No sign-in").
-    if require && !token_ok(req.header("authorization"), &token) && !token_ok(url_token, &token) {
+    // The token comes in the Authorization header only.
+    let _ = url_token;
+    if require && !token_ok(req.header("authorization"), &token) {
         return respond(
             out,
             "401 Unauthorized",
@@ -494,7 +495,7 @@ mod tests {
     fn endpoint_paths() {
         assert_eq!(endpoint("/mcp"), Some(None));
         assert_eq!(endpoint("/"), Some(None));
-        assert_eq!(endpoint("/mcp/abc"), Some(Some("abc")));
+        assert_eq!(endpoint("/mcp/abc"), None);
         assert_eq!(endpoint("/mcp/"), None);
         assert_eq!(endpoint("/mcp/abc/def"), None);
         assert_eq!(endpoint("/.well-known/oauth-protected-resource"), None);

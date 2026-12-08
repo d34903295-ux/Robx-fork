@@ -3,15 +3,14 @@
 //! The button shows the state at a glance: a grey dot when off, green when
 //! listening, blue with a count when clients are connected, amber when a
 //! call waits for the person, red when it couldn't listen. The panel manages
-//! the local server, built-in cloud tunnel, permanent relay URL & 100-char
-//! ChatGPT Connect Code, client setup guides (Claude, ChatGPT, CLI/JSON),
-//! tool permissions, approval rules, and the live activity feed.
+//! the local server, OpenCode setup, tool permissions, approval rules,
+//! and the live activity feed. Public tunnels/relays are disabled.
 
 use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, StrokeKind, Vec2};
 
-use super::settings::{normalize_relay_url, Confirm, Group, DEFAULT_PORT, DEFAULT_RELAY_URL};
+use super::settings::{Confirm, Group, DEFAULT_PORT};
 use crate::app::Editor;
 use crate::studio_ui::theme::ThemePalette;
 
@@ -22,14 +21,6 @@ pub enum Tab {
     Settings,
     Connect,
     Activity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum ClientGuide {
-    #[default]
-    Claude,
-    ChatGpt,
-    CliJson,
 }
 
 const GREEN: Color32 = Color32::from_rgb(72, 199, 116);
@@ -51,35 +42,40 @@ fn shell_quote(s: &str) -> String {
 }
 
 pub struct Snippets {
-    pub claude_http: String,
-    pub claude_stdio: String,
+    pub opencode_config: String,
+    pub opencode_command: String,
     pub json_http: String,
     pub json_stdio: String,
 }
 
-/// The URL for a client that can't send a header: the token is its last part.
-pub fn connector_url(mcp_url: &str, token: &str) -> String {
-    format!("{}/{token}", mcp_url.trim_end_matches('/'))
-}
-
-/// The connect commands / configs for a URL and token.
+/// The connect commands / configs for a URL and token. The OpenCode config
+/// references the token through an environment variable so the secret does
+/// not have to live in a project file.
 pub fn snippets(url: &str, token: Option<&str>) -> Snippets {
     let exe = exe();
-    let header = token
-        .map(|t| format!(" --header \"Authorization: Bearer {t}\""))
-        .unwrap_or_default();
-    let headers = token.map(|t| serde_json::json!({ "Authorization": format!("Bearer {t}") }));
+    let headers = token.map(|_| {
+        serde_json::json!({ "Authorization": "Bearer {env:FLUOX_STUDIO_MCP_TOKEN}" })
+    });
+    let mut remote = serde_json::json!({ "type": "remote", "url": url });
+    if let Some(h) = headers.clone() {
+        remote["headers"] = h;
+    }
+    let opencode_config = serde_json::to_string_pretty(&serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": { "servers": { "fluox-studio": remote } }
+    }))
+    .unwrap_or_default();
     let mut http = serde_json::json!({ "type": "http", "url": url });
     if let Some(h) = headers {
         http["headers"] = h;
     }
     Snippets {
-        claude_http: format!("claude mcp add --scope user --transport http rustudio {url}{header}"),
-        claude_stdio: format!("claude mcp add --scope user rustudio -- {} mcp", shell_quote(&exe)),
-        json_http: serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "rustudio": http } }))
+        opencode_config,
+        opencode_command: format!("opencode mcp add fluox-studio --url {url}"),
+        json_http: serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "fluox-studio": http } }))
             .unwrap_or_default(),
         json_stdio: serde_json::to_string_pretty(
-            &serde_json::json!({ "mcpServers": { "rustudio": { "command": exe, "args": ["mcp"] } } }),
+            &serde_json::json!({ "mcpServers": { "fluox-studio": { "command": exe, "args": ["mcp"] } } }),
         )
         .unwrap_or_default(),
     }
@@ -92,15 +88,6 @@ fn mask_secret(secret: &str, keep_prefix: usize) -> String {
     } else {
         format!("{prefix}••••••••••••••••")
     }
-}
-
-fn mask_permanent_url(relay_url: &str, connect_code: &str) -> String {
-    let base = normalize_relay_url(relay_url);
-    format!(
-        "{}/api/mcp/{}",
-        base.trim_end_matches('/'),
-        mask_secret(connect_code, 5)
-    )
 }
 
 fn card_frame(t: &ThemePalette) -> egui::Frame {
@@ -378,18 +365,7 @@ impl Editor {
                 ui.painter().circle_filled(dot_r.center(), 5.0, dot_col);
                 status_pill(ui, pill_label, pill_bg, pill_fg);
 
-                // Relay status badge.
-                if ts.running {
-                    if ts.connecting {
-                        status_pill(ui, "Tunnel Connecting…", alpha_tint(t.warning, 30), t.warning);
-                    } else if ts.relay_registered {
-                        status_pill(ui, "Relay Live", alpha_tint(GREEN, 30), GREEN);
-                    } else if ts.relay_error.is_some() {
-                        status_pill(ui, "Direct Tunnel Only", alpha_tint(t.warning, 30), t.warning);
-                    } else {
-                        status_pill(ui, "Relay Syncing…", alpha_tint(t.info, 30), t.info);
-                    }
-                } else if port.is_some() {
+                if port.is_some() {
                     status_pill(ui, "Local Only", t.pill_bg, t.text_muted);
                 }
 
@@ -459,403 +435,41 @@ impl Editor {
         });
     }
 
-    fn mcp_permanent_link_hero_card(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
-        let ts = self.mcp.tunnel_state();
-        let perm_url = self.mcp.settings.permanent_mcp_url();
-        let masked_url = mask_permanent_url(&self.mcp.settings.relay_url, &self.mcp.settings.connect_code);
-        let code = self.mcp.settings.connect_code.clone();
-        let masked_code = format!("{} ({} chars)", mask_secret(&code, 5), code.len());
-
-        let show_url_id = egui::Id::new("mcp_show_perm_url");
-        let show_url = ui.ctx().data(|d| d.get_temp::<bool>(show_url_id)).unwrap_or(false);
-        let show_code_id = egui::Id::new("mcp_show_connect_code");
-        let show_code = ui.ctx().data(|d| d.get_temp::<bool>(show_code_id)).unwrap_or(false);
-        let regen_confirm_id = egui::Id::new("mcp_regen_confirm");
-        let regen_confirm = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(regen_confirm_id))
-            .unwrap_or(false);
-
-        card_frame(t).show(ui, |ui| {
-            // Card Header + Tunnel Start/Stop button.
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Permanent Cloud Link").size(14.0).strong().color(t.text));
-                    ui.label(
-                        RichText::new("Stable HTTPS endpoint & 100-char Connect Code for Claude and ChatGPT.")
-                            .small()
-                            .color(t.text_dim),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.mcp.port().is_some() {
-                        let (lbl, fill, fg) = if ts.running {
-                            ("Stop Tunnel", alpha_tint(t.danger, 30), t.danger)
-                        } else {
-                            ("Start Tunnel", t.accent, t.text_on_accent)
-                        };
-                        let btn = egui::Button::new(RichText::new(lbl).size(12.0).strong().color(fg))
-                            .fill(fill)
-                            .stroke(if ts.running { Stroke::new(1.0, t.danger) } else { Stroke::NONE })
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(92.0, 28.0));
-                        if ui.add(btn).clicked() {
-                            self.mcp.toggle_public_tunnel();
-                        }
-                    } else {
-                        let btn = egui::Button::new(RichText::new("Enable MCP").size(12.0).strong().color(t.text_on_accent))
-                            .fill(t.accent)
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(88.0, 28.0));
-                        if ui.add(btn).clicked() {
-                            self.mcp.settings.enabled = true;
-                            self.mcp.save_settings();
-                        }
-                    }
-                });
-            });
-
-            if ts.connecting {
-                ui.add_space(6.0);
-                ui.label(RichText::new("Opening public tunnel and registering with relay…").small().color(t.warning));
-            } else if let Some(err) = &ts.error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(err).small().color(t.danger));
-            } else if let Some(r_err) = &ts.relay_error {
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(alpha_tint(t.warning, 24))
-                    .stroke(Stroke::new(1.0, alpha_tint(t.warning, 90)))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Relay not registered ({r_err}). Direct tunnel is still active below."
-                            ))
-                            .small()
-                            .color(t.warning),
-                        );
-                    });
-            }
-
-            ui.add_space(10.0);
-
-            // 1. Permanent Claude / ChatGPT MCP URL row.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Permanent MCP URL").size(12.5).strong().color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    copy_button(ui, t, "perm_url", "Copy Permanent URL", &perm_url, true);
-                    let toggle_lbl = if show_url { "Hide" } else { "Show" };
-                    let show_btn = egui::Button::new(RichText::new(toggle_lbl).size(11.5).color(t.text_muted))
-                        .fill(t.pill_bg)
-                        .stroke(Stroke::new(1.0, t.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(48.0, 26.0));
-                    if ui.add(show_btn).clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(show_url_id, !show_url));
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            sub_box_frame(t).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let shown_text = if show_url { &perm_url } else { &masked_url };
-                ui.add(
-                    egui::Label::new(RichText::new(shown_text).monospace().size(11.5).color(t.text))
-                        .wrap(),
-                );
-            });
-
-            ui.add_space(10.0);
-
-            // 2. 100-char Connect Code row.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("100-Char Connect Code").size(12.5).strong().color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if regen_confirm {
-                        let cancel_btn = egui::Button::new(RichText::new("Cancel").size(11.5).color(t.text_muted))
-                            .fill(t.pill_bg)
-                            .stroke(Stroke::new(1.0, t.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(0.0, 26.0));
-                        if ui.add(cancel_btn).clicked() {
-                            ui.ctx().data_mut(|d| d.insert_temp(regen_confirm_id, false));
-                        }
-                        let confirm_btn = egui::Button::new(RichText::new("Confirm?").size(11.5).strong().color(t.danger))
-                            .fill(alpha_tint(t.danger, 34))
-                            .stroke(Stroke::new(1.0, t.danger))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(0.0, 26.0));
-                        if ui.add(confirm_btn).clicked() {
-                            self.mcp.regenerate_connect_code();
-                            ui.ctx().data_mut(|d| d.insert_temp(regen_confirm_id, false));
-                        }
-                    } else {
-                        let regen_btn = egui::Button::new(RichText::new("Regenerate").size(11.5).color(t.text_muted))
-                            .fill(t.pill_bg)
-                            .stroke(Stroke::new(1.0, t.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(0.0, 26.0));
-                        if ui
-                            .add(regen_btn)
-                            .on_hover_text("Creates a new 100-character secret and invalidates existing Claude & ChatGPT links")
-                            .clicked()
-                        {
-                            ui.ctx().data_mut(|d| d.insert_temp(regen_confirm_id, true));
-                        }
-                    }
-
-                    copy_button(ui, t, "connect_code", "Copy Code", &code, false);
-
-                    let toggle_lbl = if show_code { "Hide" } else { "Show" };
-                    let show_btn = egui::Button::new(RichText::new(toggle_lbl).size(11.5).color(t.text_muted))
-                        .fill(t.pill_bg)
-                        .stroke(Stroke::new(1.0, t.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(48.0, 26.0));
-                    if ui.add(show_btn).clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(show_code_id, !show_code));
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            sub_box_frame(t).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let shown_code = if show_code { &code } else { &masked_code };
-                ui.add(
-                    egui::Label::new(RichText::new(shown_code).monospace().size(11.5).color(t.text))
-                        .wrap(),
-                );
-            });
-
-            // Optional direct tunnel fallback when tunnel is running.
-            if let Some(pub_url) = &ts.public_url {
-                ui.add_space(8.0);
-                egui::CollapsingHeader::new(
-                    RichText::new("Direct Tunnel URL (Fallback)")
-                        .small()
-                        .color(t.text_muted),
-                )
-                .id_salt("mcp_direct_tunnel_fallback")
-                .show(ui, |ui| {
-                    let tok = self.mcp.settings.token.as_str();
-                    let combined = format!("URL: {pub_url}\nToken: {tok}");
-                    let claude_url = connector_url(pub_url, tok);
-                    ui.horizontal_wrapped(|ui| {
-                        copy_button(ui, t, "direct_url", "Copy Direct URL", pub_url, false);
-                        copy_button(ui, t, "direct_tok", "Copy Token", tok, false);
-                        copy_button(ui, t, "direct_both", "Copy URL + Token", &combined, false);
-                        copy_button(ui, t, "direct_claude_connector", "Copy Claude connector URL", &claude_url, false);
-                    });
-                    ui.add_space(4.0);
-                    let mut preview = combined;
-                    ui.add(
-                        egui::TextEdit::multiline(&mut preview)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-            }
-        });
-    }
-
-    fn mcp_compact_permanent_summary(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
-        let ts = self.mcp.tunnel_state();
-        let perm_url = self.mcp.settings.permanent_mcp_url();
-        let masked_url = mask_permanent_url(&self.mcp.settings.relay_url, &self.mcp.settings.connect_code);
-        let code = self.mcp.settings.connect_code.clone();
-
-        card_frame(t).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Permanent Cloud Link").size(13.0).strong().color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let open_btn = egui::Button::new(RichText::new("Setup Guide ->").size(11.5).color(t.accent))
-                        .fill(alpha_tint(t.accent, 24))
-                        .stroke(Stroke::new(1.0, alpha_tint(t.accent, 80)))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(0.0, 24.0));
-                    if ui.add(open_btn).clicked() {
-                        self.mcp.tab = Tab::Connect;
-                    }
-                    if self.mcp.port().is_some() {
-                        let lbl = if ts.running { "Stop Tunnel" } else { "Start Tunnel" };
-                        let btn = egui::Button::new(RichText::new(lbl).size(11.5).color(t.text))
-                            .fill(t.pill_bg)
-                            .stroke(Stroke::new(1.0, t.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(0.0, 24.0));
-                        if ui.add(btn).clicked() {
-                            self.mcp.toggle_public_tunnel();
-                        }
-                    }
-                });
-            });
-            ui.add_space(5.0);
-            sub_box_frame(t).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(RichText::new(&masked_url).monospace().size(11.0).color(t.text_muted))
-                        .wrap(),
-                );
-            });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                copy_button(ui, t, "summary_perm_url", "Copy Permanent URL", &perm_url, true);
-                copy_button(ui, t, "summary_code", "Copy Connect Code", &code, false);
-            });
-        });
-    }
-
     fn mcp_connect_ui(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
-        self.mcp_permanent_link_hero_card(ui, t);
-        ui.add_space(10.0);
-
-        // Client Quick-Setup Selector card.
-        let guide_id = egui::Id::new("mcp_client_guide");
-        let mut guide = ui
-            .ctx()
-            .data(|d| d.get_temp::<ClientGuide>(guide_id))
-            .unwrap_or_default();
-
         card_frame(t).show(ui, |ui| {
-            ui.label(RichText::new("Client Quick-Setup").size(13.5).strong().color(t.text));
-            ui.add_space(6.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                for (g, label) in [
-                    (ClientGuide::Claude, "Claude (Mobile / Web)"),
-                    (ClientGuide::ChatGpt, "ChatGPT"),
-                    (ClientGuide::CliJson, "CLI / Cursor / JSON"),
-                ] {
-                    let active = guide == g;
-                    let fill = if active { alpha_tint(t.accent, 34) } else { t.pill_bg };
-                    let fg = if active { t.accent } else { t.text_muted };
-                    let stroke = Stroke::new(1.0, if active { t.accent } else { t.border });
-                    let btn = egui::Button::new(RichText::new(label).size(12.0).strong().color(fg))
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(14))
-                        .min_size(Vec2::new(0.0, 28.0));
-                    if ui.add(btn).clicked() {
-                        guide = g;
-                        ui.ctx().data_mut(|d| d.insert_temp(guide_id, guide));
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-            let perm_url = self.mcp.settings.permanent_mcp_url();
-            let masked_url = mask_permanent_url(&self.mcp.settings.relay_url, &self.mcp.settings.connect_code);
-            let code = self.mcp.settings.connect_code.clone();
-
-            match guide {
-                ClientGuide::Claude => {
-                    ui.label(
-                        RichText::new("In Claude (iOS, Android, or claude.ai), open Settings -> Connectors -> Add custom connector and enter:")
-                            .small()
-                            .color(t.text_muted),
-                    );
-                    ui.add_space(8.0);
-
-                    // Step 1: Name
-                    sub_box_frame(t).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            status_pill(ui, "1", alpha_tint(t.accent, 36), t.accent);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Name").small().color(t.text_dim));
-                                ui.label(RichText::new("Rustudio").monospace().strong().color(t.text));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                copy_button(ui, t, "claude_name", "Copy", "Rustudio", false);
-                            });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-
-                    // Step 2: MCP server URL
-                    sub_box_frame(t).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            status_pill(ui, "2", alpha_tint(t.accent, 36), t.accent);
-                            ui.label(RichText::new("MCP server URL").small().color(t.text_dim));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                copy_button(ui, t, "claude_url", "Copy Permanent URL", &perm_url, true);
-                            });
-                        });
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(&masked_url).monospace().size(11.0).color(t.text))
-                                .wrap(),
-                        );
-                    });
-                }
-                ClientGuide::ChatGpt => {
-                    ui.label(
-                        RichText::new("Connect Rustudio to ChatGPT either as a native MCP Connector or via the Rustudio Custom GPT:")
-                            .small()
-                            .color(t.text_muted),
-                    );
-                    ui.add_space(8.0);
-
-                    sub_box_frame(t).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("ChatGPT MCP Connector").size(12.5).strong().color(t.text));
-                                ui.label(
-                                    RichText::new("Paste the Permanent URL in Settings -> Connectors -> New Connector.")
-                                        .small()
-                                        .color(t.text_dim),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                copy_button(ui, t, "chatgpt_url", "Copy Permanent URL", &perm_url, true);
-                            });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-
-                    sub_box_frame(t).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("Rustudio Custom GPT").size(12.5).strong().color(t.text));
-                                ui.label(
-                                    RichText::new("Paste your 100-character Connect Code directly into the chat.")
-                                        .small()
-                                        .color(t.text_dim),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                copy_button(ui, t, "chatgpt_code", "Copy Connect Code", &code, false);
-                            });
-                        });
-                    });
-                }
-                ClientGuide::CliJson => {
-                    self.mcp_cli_json_snippets_ui(ui, t);
-                }
-            }
+            ui.label(RichText::new("OpenCode (local only)").size(14.0).strong().color(t.text));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "No public tunnel, no relay, no permanent link. OpenCode connects to this device over USB/adb or localhost, with a bearer token and write approvals in the editor.",
+                )
+                .small()
+                .color(t.text_dim),
+            );
+            ui.add_space(8.0);
+            let port = self.mcp.port().unwrap_or(self.mcp.settings.port);
+            ui.label(
+                RichText::new(format!("Local MCP URL: http://127.0.0.1:{port}/mcp"))
+                    .monospace()
+                    .size(11.5)
+                    .color(t.text),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Set FLUOX_STUDIO_MCP_TOKEN in OpenCode's environment to the token from Settings. Never paste your Roblox cookie into OpenCode or any chat.")
+                    .small()
+                    .color(t.warning),
+            );
         });
+        ui.add_space(10.0);
+        self.mcp_cli_json_snippets_ui(ui, t);
     }
 
     fn mcp_cli_json_snippets_ui(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
         let port = self.mcp.port().unwrap_or(self.mcp.settings.port);
         let local_url = format!("http://127.0.0.1:{port}/mcp");
-        let ts = self.mcp.tunnel_state();
-        let active_url = if ts.relay_registered {
-            self.mcp.settings.permanent_mcp_url()
-        } else {
-            ts.public_url.clone().unwrap_or_else(|| local_url.clone())
-        };
-        let token = if ts.relay_registered {
-            None
-        } else {
-            self.mcp.settings.require_token.then_some(self.mcp.settings.token.as_str())
-        };
-        let sn = snippets(&active_url, token);
+        let token = self.mcp.settings.require_token.then_some(self.mcp.settings.token.as_str());
+        let sn = snippets(&local_url, token);
 
         let snippet_section = |ui: &mut egui::Ui, id: &'static str, title: &str, hint: &str, text: &str| {
             egui::CollapsingHeader::new(RichText::new(title).size(12.5).strong().color(t.text))
@@ -870,7 +484,7 @@ impl Editor {
                     });
                     ui.add_space(4.0);
                     let mut buf = text.to_string();
-                    let rows = buf.lines().count().clamp(1, 8);
+                    let rows = buf.lines().count().clamp(1, 12);
                     ui.add(
                         egui::TextEdit::multiline(&mut buf)
                             .font(egui::TextStyle::Monospace)
@@ -882,17 +496,25 @@ impl Editor {
 
         snippet_section(
             ui,
-            "snip_claude_http",
-            "claude mcp add (HTTP)",
-            "Connects Claude Code CLI directly over Streamable HTTP.",
-            &sn.claude_http,
+            "snip_opencode_config",
+            "opencode.jsonc (recommended)",
+            "Paste into your project opencode.jsonc. The token stays in FLUOX_STUDIO_MCP_TOKEN, not in the file.",
+            &sn.opencode_config,
+        );
+        ui.add_space(4.0);
+        snippet_section(
+            ui,
+            "snip_opencode_command",
+            "opencode mcp add",
+            "Adds the local server; then set the Authorization header/env token in the generated config.",
+            &sn.opencode_command,
         );
         ui.add_space(4.0);
         snippet_section(
             ui,
             "snip_json_http",
             "mcpServers JSON (HTTP)",
-            "For Cursor, Windsurf, or any MCP client supporting Streamable HTTP.",
+            "For other local MCP clients supporting Streamable HTTP.",
             &sn.json_http,
         );
 
@@ -904,7 +526,7 @@ impl Editor {
                 ui,
                 "snip_adb",
                 "USB / ADB Port Forward",
-                "Optional USB bridge: run on PC, then connect to http://127.0.0.1.",
+                "Run on your PC with the phone plugged in, then OpenCode connects to http://127.0.0.1. This is the safe path: no public tunnel.",
                 &adb_cmd,
             );
         }
@@ -912,69 +534,11 @@ impl Editor {
         #[cfg(not(target_os = "android"))]
         {
             ui.add_space(4.0);
-            egui::CollapsingHeader::new(
-                RichText::new("claude mcp add (Local stdio bridge)")
-                    .size(12.5)
-                    .strong()
-                    .color(t.text),
-            )
-            .id_salt("mcp_snip_claude_stdio")
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("Finds any open Rustudio window automatically (recommended on desktop).")
-                        .small()
-                        .color(t.text_dim),
-                );
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    copy_button(ui, t, "snip_claude_stdio", "Copy Command", &sn.claude_stdio, false);
-                    let add_btn = egui::Button::new(RichText::new("Run claude mcp add").size(12.0).color(t.text))
-                        .fill(t.pill_bg)
-                        .stroke(Stroke::new(1.0, t.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(0.0, 26.0));
-                    if ui.add(add_btn).on_hover_text(&sn.claude_stdio).clicked() {
-                        let r = std::process::Command::new("claude")
-                            .args(["mcp", "add", "--scope", "user", "rustudio", "--", &exe(), "mcp"])
-                            .output();
-                        let msg = match r {
-                            Ok(o) if o.status.success() => {
-                                format!("Added: {}", String::from_utf8_lossy(&o.stdout).trim())
-                            }
-                            Ok(o) => format!(
-                                "claude said: {}{}",
-                                String::from_utf8_lossy(&o.stdout).trim(),
-                                String::from_utf8_lossy(&o.stderr).trim()
-                            ),
-                            Err(e) => format!("Couldn't run claude ({e}); copy the command instead"),
-                        };
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new("mcp_add_result"), msg));
-                    }
-                });
-                if let Some(m) = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<String>(egui::Id::new("mcp_add_result")))
-                {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(m).small().color(t.text_muted));
-                }
-                ui.add_space(4.0);
-                let mut buf = sn.claude_stdio.clone();
-                ui.add(
-                    egui::TextEdit::multiline(&mut buf)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-
-            ui.add_space(4.0);
             snippet_section(
                 ui,
                 "snip_json_stdio",
                 "mcpServers JSON (Desktop stdio)",
-                "For Claude Desktop, Cursor, or other local MCP hosts.",
+                "For local MCP hosts that start the bridge themselves.",
                 &sn.json_stdio,
             );
         }
@@ -982,54 +546,16 @@ impl Editor {
 
     fn mcp_settings_ui(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
         let mut changed = false;
-        let mut relay_changed = false;
 
-        // Compact Permanent Link summary on the main view.
-        self.mcp_compact_permanent_summary(ui, t);
-        ui.add_space(10.0);
-
-        // 1. Relay & Server Card.
+        // 1. Local Server Card.
         card_frame(t).show(ui, |ui| {
-            ui.label(RichText::new("Relay & Server").size(13.5).strong().color(t.text));
+            ui.label(RichText::new("Local Server (OpenCode)").size(13.5).strong().color(t.text));
             ui.add_space(6.0);
-
-            // Relay URL
-            ui.label(RichText::new("Relay URL").small().strong().color(t.text_muted));
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                let mut relay_edit = self.mcp.settings.relay_url.clone();
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut relay_edit)
-                        .hint_text(DEFAULT_RELAY_URL)
-                        .desired_width((ui.available_width() - 68.0).max(140.0)),
-                );
-                if resp.changed() {
-                    self.mcp.settings.relay_url = relay_edit;
-                    changed = true;
-                }
-                if resp.lost_focus() {
-                    let normalized = normalize_relay_url(&self.mcp.settings.relay_url);
-                    if normalized != self.mcp.settings.relay_url {
-                        self.mcp.settings.relay_url = normalized;
-                        changed = true;
-                    }
-                    relay_changed = true;
-                }
-                let is_default = normalize_relay_url(&self.mcp.settings.relay_url) == DEFAULT_RELAY_URL;
-                if !is_default {
-                    let reset_btn = egui::Button::new(RichText::new("Reset").size(11.5).color(t.text_muted))
-                        .fill(t.pill_bg)
-                        .stroke(Stroke::new(1.0, t.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(56.0, 24.0));
-                    if ui.add(reset_btn).clicked() {
-                        self.mcp.settings.relay_url = DEFAULT_RELAY_URL.to_string();
-                        changed = true;
-                        relay_changed = true;
-                    }
-                }
-            });
-
+            ui.label(
+                RichText::new("Localhost only. Public tunnel and relay are disabled in this fork.")
+                    .small()
+                    .color(t.text_dim),
+            );
             ui.add_space(8.0);
 
             // Port
@@ -1069,7 +595,9 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Bearer Token").small().strong().color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if toggle_switch(ui, &mut self.mcp.settings.require_token, t.accent, t).changed() {
+                    let mut required = true;
+                    if toggle_switch(ui, &mut required, t.accent, t).changed() {
+                        self.mcp.settings.require_token = true;
                         changed = true;
                     }
                     ui.label(RichText::new("Required").small().color(t.text_dim));
@@ -1103,13 +631,12 @@ impl Editor {
                 {
                     self.mcp.settings.token = super::settings::new_token();
                     changed = true;
-                    relay_changed = true;
                 }
             });
             if !self.mcp.settings.require_token {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Without a token, any program on this device can control Rustudio.")
+                    RichText::new("A token is always required in this fork.")
                         .small()
                         .color(t.warning),
                 );
@@ -1196,9 +723,6 @@ impl Editor {
         if changed {
             self.mcp.save_settings();
         }
-        if relay_changed {
-            self.mcp.sync_tunnel_relay();
-        }
     }
 
     fn mcp_activity_ui(&mut self, ui: &mut egui::Ui, t: &ThemePalette) {
@@ -1208,7 +732,7 @@ impl Editor {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No MCP activity yet").size(13.5).strong().color(t.text_muted));
                     ui.label(
-                        RichText::new("Tool calls from Claude, ChatGPT, or CLI clients will appear here in real time.")
+                        RichText::new("Tool calls from OpenCode or other local MCP clients will appear here in real time.")
                             .small()
                             .color(t.text_dim),
                     );
@@ -1411,24 +935,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn connector_url_ends_with_the_token() {
-        assert_eq!(super::connector_url("https://x.loca.lt/mcp", "abc"), "https://x.loca.lt/mcp/abc");
-    }
-
-    #[test]
     fn snippets_carry_the_url_and_token() {
         let s = super::snippets("http://127.0.0.1:44755/mcp", Some("abc"));
-        assert!(
-            s.claude_http
-                .contains("--transport http rustudio http://127.0.0.1:44755/mcp --header \"Authorization: Bearer abc\""),
-            "{}",
-            s.claude_http
-        );
-        assert!(s.claude_stdio.ends_with(" mcp") && s.claude_stdio.contains("-- "));
+        assert!(s.opencode_config.contains("fluox-studio"), "{}", s.opencode_config);
+        assert!(s.opencode_config.contains("FLUOX_STUDIO_MCP_TOKEN"), "{}", s.opencode_config);
+        assert!(!s.opencode_config.contains("abc"), "token must not be embedded");
+        assert!(s.opencode_command.contains("opencode mcp add fluox-studio"));
         let j: serde_json::Value = serde_json::from_str(&s.json_http).unwrap();
-        assert_eq!(j["mcpServers"]["rustudio"]["headers"]["Authorization"], "Bearer abc");
-        let n = super::snippets("http://x/mcp", None);
-        assert!(!n.claude_http.contains("--header"));
+        assert_eq!(j["mcpServers"]["fluox-studio"]["headers"]["Authorization"], "Bearer {env:FLUOX_STUDIO_MCP_TOKEN}");
         assert_eq!(super::shell_quote("/a b/c"), "'/a b/c'");
     }
 }

@@ -236,7 +236,7 @@ impl Mcp {
                     .unwrap_or(true)
         });
         self.settings = McpSettings::load(file.as_deref());
-        // Persist newly generated token / permanent connect code so snippets and links stay valid.
+        // Persist the generated local token so OpenCode snippets stay valid.
         if let Some(f) = &file {
             if needs_persist {
                 let _ = self.settings.save(f);
@@ -279,34 +279,15 @@ impl Mcp {
     }
 
     pub fn toggle_public_tunnel(&mut self) {
-        if self.tunnel.is_some() {
-            self.tunnel = None;
-            return;
-        }
-        if let Some(port) = self.port() {
-            if !self.settings.require_token {
-                self.settings.require_token = true;
-                self.save_settings();
-            }
-            self.tunnel = Some(tunnel::PublicTunnel::start(
-                port,
-                self.settings.relay_url.clone(),
-                self.settings.connect_code.clone(),
-                self.settings.token.clone(),
-            ));
-        }
+        // Secure fork: public tunnels and relays are disabled. OpenCode
+        // connects to the local MCP server only (USB/adb or same device).
+        self.tunnel = None;
     }
 
     /// Re-registers the active tunnel with the relay after `connect_code`,
     /// `relay_url`, or `token` changes.
     pub fn sync_tunnel_relay(&self) {
-        if let Some(t) = &self.tunnel {
-            t.update_relay(
-                self.settings.relay_url.clone(),
-                self.settings.connect_code.clone(),
-                self.settings.token.clone(),
-            );
-        }
+        // Secure fork: no relay to sync.
     }
 
     /// Generates a new 100-character permanent connect code, persists it, and

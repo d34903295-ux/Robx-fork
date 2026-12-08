@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "fluox-studio": {
+        "type": "remote",
+        "url": "http://127.0.0.1:44755/mcp",
+        "headers": {
+          "Authorization": "Bearer {env:FLUOX_STUDIO_MCP_TOKEN}"
+        }
+      }
+    }
+  }
+}

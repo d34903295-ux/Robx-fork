@@ -1,5 +1,5 @@
-//! The MCP server's settings: on/off, port, token, permanent connect code,
-//! relay URL, the tool groups an agent may use and which calls wait for the
+//! The MCP server's settings: on/off, port, token, the tool groups an
+//! agent may use and which calls wait for the
 //! person's OK. Kept in `$XDG_CONFIG_HOME/rustudio/mcp.json` (mode 0600: it
 //! holds secrets) for runs a person drives, like the Studio settings
 //! (`layout_store::enabled`); `RUSTUDIO_MCP_SETTINGS=<file>` picks the file
@@ -15,8 +15,9 @@ pub const DEFAULT_PORT: u16 = 44755;
 /// Ports tried after the configured one when it is taken (another rustudio
 /// window listens there).
 pub const PORT_TRIES: u16 = 20;
-/// Default public relay base URL used for permanent MCP links and ChatGPT Connect Codes.
-pub const DEFAULT_RELAY_URL: &str = "https://rustudio-mcp.vercel.app";
+/// Public relays are disabled in this fork. Kept only so old settings files
+/// deserialize; the value is cleared on load and never used.
+pub const DEFAULT_RELAY_URL: &str = "";
 /// Exact character length of a generated permanent connect code (`rs_` + 97 alphanumeric chars).
 pub const CONNECT_CODE_LEN: usize = 100;
 /// Prefix for generated permanent connect codes.
@@ -112,7 +113,7 @@ pub struct Groups {
 impl Default for Groups {
     fn default() -> Self {
         // Live writes are off until the person turns them on.
-        Groups { read: true, edit: true, play: true, places: true, live: false }
+        Groups { read: true, edit: true, play: false, places: false, live: false }
     }
 }
 
@@ -170,7 +171,7 @@ impl Default for McpSettings {
             connect_code: String::new(),
             relay_url: default_relay_url(),
             groups: Groups::default(),
-            confirm: Confirm::Live,
+            confirm: Confirm::Writes,
         }
     }
 }
@@ -197,13 +198,16 @@ impl McpSettings {
                 }
             })
             .unwrap_or_default();
+        s.require_token = true;
         if s.token.len() < 16 {
             s.token = new_token();
         }
-        if !is_valid_connect_code(&s.connect_code) {
-            s.connect_code = new_connect_code();
+        // Secure fork: no permanent connect code, no public relay.
+        s.connect_code.clear();
+        s.relay_url.clear();
+        if s.confirm == Confirm::Never {
+            s.confirm = Confirm::Writes;
         }
-        s.relay_url = normalize_relay_url(&s.relay_url);
         s
     }
 
@@ -222,27 +226,21 @@ impl McpSettings {
         std::fs::rename(&tmp, file).map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    /// Generates a brand-new 100-character permanent connect code.
+    /// Permanent connect codes are disabled in this fork.
     pub fn regenerate_connect_code(&mut self) {
-        self.connect_code = new_connect_code();
+        self.connect_code.clear();
+        self.relay_url.clear();
     }
 
-    /// Returns the permanent MCP endpoint URL served by the configured relay.
+    /// Public relay URLs are disabled in this fork.
     pub fn permanent_mcp_url(&self) -> String {
-        let base = normalize_relay_url(&self.relay_url);
-        format!("{}/api/mcp/{}", base.trim_end_matches('/'), self.connect_code)
+        String::new()
     }
 }
 
-/// Trims whitespace and trailing slashes from a relay URL, falling back to
-/// `DEFAULT_RELAY_URL` if empty.
-pub fn normalize_relay_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        DEFAULT_RELAY_URL.to_string()
-    } else {
-        trimmed.to_string()
-    }
+/// Relay URLs are ignored in this fork; kept for settings compatibility.
+pub fn normalize_relay_url(_raw: &str) -> String {
+    String::new()
 }
 
 fn is_valid_connect_code(code: &str) -> bool {
@@ -325,9 +323,8 @@ mod tests {
         assert_eq!(s.confirm, Confirm::Live);
         assert_eq!(s.token.len(), 32);
         assert_ne!(s.token, new_token());
-        assert_eq!(s.connect_code.len(), CONNECT_CODE_LEN);
-        assert!(s.connect_code.starts_with(CONNECT_CODE_PREFIX));
-        assert_eq!(s.relay_url, DEFAULT_RELAY_URL);
+        assert!(s.connect_code.is_empty());
+        assert!(s.relay_url.is_empty());
     }
 
     #[test]
@@ -344,22 +341,9 @@ mod tests {
     }
 
     #[test]
-    fn permanent_mcp_url_formats_cleanly() {
-        let mut s = McpSettings::load(None);
-        assert_eq!(
-            s.permanent_mcp_url(),
-            format!("{DEFAULT_RELAY_URL}/api/mcp/{}", s.connect_code)
-        );
-        s.relay_url = "  https://my-relay.vercel.app///  ".into();
-        assert_eq!(
-            s.permanent_mcp_url(),
-            format!("https://my-relay.vercel.app/api/mcp/{}", s.connect_code)
-        );
-        s.relay_url = "   ".into();
-        assert_eq!(
-            s.permanent_mcp_url(),
-            format!("{DEFAULT_RELAY_URL}/api/mcp/{}", s.connect_code)
-        );
+    fn permanent_mcp_url_is_disabled() {
+        let s = super::McpSettings::load(None);
+        assert!(s.permanent_mcp_url().is_empty());
     }
 
     #[test]
@@ -374,7 +358,7 @@ mod tests {
         s.relay_url = "https://custom-relay.vercel.app".into();
         let old_code = s.connect_code.clone();
         s.regenerate_connect_code();
-        assert_eq!(s.connect_code.len(), 100);
+        assert!(s.connect_code.is_empty());
         assert_ne!(s.connect_code, old_code);
         s.save(&file).unwrap();
         let back = McpSettings::load(Some(&file));

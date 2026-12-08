@@ -240,26 +240,11 @@ impl Editor {
             // Add account: one field, one button.
             pad(ui, 14.0, 12.0, |ui| {
                 ui.label(RichText::new("Add account").size(13.0).strong().color(pal.text));
-                ui.add_space(8.0);
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut a.cookie_input)
-                        .password(true)
-                        .hint_text("Paste .ROBLOSECURITY cookie")
-                        .margin(egui::vec2(8.0, 6.0))
-                        .desired_width(f32::INFINITY),
-                );
-                // (not back from a loss: a soft keyboard the user hid
-                // releases the focus — android/keyboard.rs)
-                // (nor during a browser sign-in: the code is what matters,
-                // and the soft keyboard would cover it)
-                if a.adding && a.quick.is_none() && a.cookie_input.is_empty() && !field.has_focus() && !field.lost_focus() && a.add_error.is_none() {
-                    field.request_focus();
-                }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("From a browser signed in to roblox.com")
+                    RichText::new("Browser sign-in only in this fork. Never paste your .ROBLOSECURITY cookie into this app, OpenCode, or any chat.")
                         .size(11.5)
-                        .color(pal.text_muted),
+                        .color(pal.warning),
                 );
                 if let Some(e) = &a.add_error {
                     ui.add_space(6.0);
@@ -341,36 +326,17 @@ impl Editor {
                     }
                 }
                 ui.add_space(10.0);
-                let mut go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let row = egui::vec2(ui.available_width(), 28.0);
-                ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let ready = !a.busy() && !a.cookie_input.trim().is_empty();
-                    let label = if a.busy() { "Signing in…" } else { "Sign in" };
-                    go |= ui
-                        .add_enabled(
-                            ready,
-                            egui::Button::new(RichText::new(label).color(pal.text_on_accent))
-                                .fill(pal.accent)
-                                .corner_radius(8.0)
-                                .min_size(egui::vec2(76.0, 28.0)),
-                        )
-                        .clicked();
-                    if (signed || !accounts.is_empty() || a.quick.is_some())
-                        && ui
-                            .add(egui::Button::new(RichText::new("Cancel").color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
-                            .clicked()
-                    {
-                        if let Some(q) = &a.quick {
-                            q.cancel();
-                        }
-                        a.adding = false;
-                        a.cookie_input.clear();
-                        a.add_error = None;
+                if (signed || !accounts.is_empty() || a.quick.is_some())
+                    && ui
+                        .add(egui::Button::new(RichText::new("Cancel").color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
+                        .clicked()
+                {
+                    if let Some(q) = &a.quick {
+                        q.cancel();
                     }
-                });
-                if go && !a.busy() && !a.cookie_input.trim().is_empty() {
-                    a.add_account();
+                    a.adding = false;
+                    a.cookie_input.clear();
+                    a.add_error = None;
                 }
             });
         } else {

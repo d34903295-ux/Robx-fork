@@ -56,6 +56,12 @@ To build the Android APK from source, you need a stable Rust toolchain (1.95+) a
 
 ```bash
 # Add Android target
+
+> **Fluox Studio secure fork:** local-only OpenCode MCP (no Claude/ChatGPT,
+> no public tunnel/relay, no permanent connect code), browser-only Roblox
+> sign-in, and reduced Android permissions. Still GPL-3.0-or-later with
+> upstream credits — see `FORK-NOTICE.md` and `docs/OPENCODE-SECURITY.md`.
+
 rustup target add aarch64-linux-android
 
 # Install xbuild
